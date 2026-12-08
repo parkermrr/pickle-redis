@@ -56,10 +56,12 @@
 #define cmd_skiplist_init_key 1
 #define cmd_skiplist_insert 2
 #define cmd_skiplist_read 3
+#define cmd_skiplist_iter 4
 #define KEY_CHUNK_SIZE_BYTES 1600
 #define LEVEL_CHUNK_SIZE_BYTES 192
 #define MAX_KEY_CHUNKS 100000
 #define MAX_LEVEL_CHUNKS 100000
+#define ITER_RESET ~0ULL >> 3
 #endif
 
 const void *zslGetNodeElementForDict(const void *node);
@@ -99,8 +101,8 @@ static void pickleSkiplistInit(void) {
     memset(levelChunkFreeList, 0, LEVEL_CHUNK_SIZE_BYTES * MAX_LEVEL_CHUNKS);
     memset(keyChunkFreeList, 0, KEY_CHUNK_SIZE_BYTES * MAX_KEY_CHUNKS);
 	
-    *sendAddress = (uint64_t) levelChunkFreeList << 2 | cmd_skiplist_init_level;
-    *sendAddress = (uint64_t) keyChunkFreeList << 2 | cmd_skiplist_init_key;
+    *sendAddress = (uint64_t) levelChunkFreeList << 3 | cmd_skiplist_init_level;
+    *sendAddress = (uint64_t) keyChunkFreeList << 3 | cmd_skiplist_init_key;
 }
 
 static void pickleEncodeScore(double score, unsigned char *key) {
@@ -117,15 +119,49 @@ static void pickleInsert(double score, zskiplistNode *node) {
     struct { _Alignas(64) unsigned char key[16]; uint64_t data; } req;
     pickleEncodeScore(score, req.key);
     req.data = (uint64_t) node;
-    *sendAddress = (uint64_t) &req << 2 | cmd_skiplist_insert;
+    *sendAddress = (uint64_t) &req << 3 | cmd_skiplist_insert;
     volatile uint64_t done = *readAddress;
 }
 
-static zskiplistNode *pickleGet(double score) {
+static zskiplistNode* pickleGet(double score) {
     struct { _Alignas(64) unsigned char key[16]; } req;
     pickleEncodeScore(score, req.key);
-    *sendAddress = (uint64_t) &req << 2 | cmd_skiplist_read;
+    *sendAddress = (uint64_t) &req << 3 | cmd_skiplist_read;
     return (zskiplistNode *) (uint64_t) *readAddress;
+}
+
+static zskiplistNode* pickleIterSeek(double score, int n, bool minex) {
+		*sendAddress = ITER_RESET << 3 | cmd_skiplist_iter;
+	
+		struct { _Alignas(64) unsigned char key[16]; } req;
+	    pickleEncodeScore(score, req.key);
+	    *sendAddress = (uint64_t) &req << 3 | cmd_skiplist_iter;
+		zskiplistNode* ret = (zskiplistNode *) (uint64_t) *readAddress;
+		
+		if(minex) {
+			ret = pickleIterNext();
+		}
+		
+		for (int i = 0; i < n; i++) { 
+			ret = pickleIterNext();
+        }
+	    return ret;
+}
+
+static zskiplistNode* pickleIterSeekFirst() {
+		*sendAddress = ITER_RESET << 3 | cmd_skiplist_iter;
+	
+	    uint64_t sig = 0;
+	    *sendAddress = sig << 3 | cmd_skiplist_iter; 
+		volatile uint64_t ret = *readAddress; // Discard dummy head sentinel
+		*sendAddress = sig << 3 | cmd_skiplist_iter;
+	    return (zskiplistNode *) (uint64_t) *readAddress;
+}
+
+static zskiplistNode* pickleIterNext() {
+	    uint64_t sig = 0;
+	    *sendAddress = sig << 3 | cmd_skiplist_iter; 
+	    return (zskiplistNode *) (uint64_t) *readAddress;
 }
 #endif
 
@@ -3698,6 +3734,29 @@ void genericZrangebyscoreCommand(zrange_result_handler *handler,
         zset *zs = zobj->ptr;
         zskiplist *zsl = zs->zsl;
         zskiplistNode *ln;
+		
+		#ifdef ENABLE_PICKLEDEVICE
+	    if (zsl->pickle_skiplist) {
+	        serverAssert(!reverse); // No support for reverse traversal in Skippy
+			ln = pickleIterSeek(range->min, offset, range->minex);
+			
+			while (ln && limit--) {
+	            /* Abort when the node is no longer in range. */
+					
+	            if (!zslValueLteMax(ln->score,range)) break;
+	
+	            rangelen++;
+	            sds ele = zslGetNodeElement(ln);
+				handler->emitResultFromCBuffer(handler, ele, sdslen(ele), ln->score);
+	
+	            /* Move to next node */
+	            ln = pickleIterNext();
+       	 	}
+			
+			handler->finalizeResultEmission(handler, rangelen);
+	        return;
+	    }
+		#endif
 
         /* If reversed, get the last node in range as starting point. */
         if (reverse) {
