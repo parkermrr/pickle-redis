@@ -130,6 +130,12 @@ static zskiplistNode* pickleGet(double score) {
     return (zskiplistNode *) (uint64_t) *readAddress;
 }
 
+static zskiplistNode* pickleIterNext() {
+	    uint64_t sig = 0;
+	    *sendAddress = sig << 3 | cmd_skiplist_iter; 
+	    return (zskiplistNode *) (uint64_t) *readAddress;
+}
+
 static zskiplistNode* pickleIterSeek(double score, int n, bool minex) {
 		*sendAddress = ITER_RESET << 3 | cmd_skiplist_iter;
 	
@@ -155,12 +161,6 @@ static zskiplistNode* pickleIterSeekFirst() {
 	    *sendAddress = sig << 3 | cmd_skiplist_iter; 
 		volatile uint64_t ret = *readAddress; // Discard dummy head sentinel
 		*sendAddress = sig << 3 | cmd_skiplist_iter;
-	    return (zskiplistNode *) (uint64_t) *readAddress;
-}
-
-static zskiplistNode* pickleIterNext() {
-	    uint64_t sig = 0;
-	    *sendAddress = sig << 3 | cmd_skiplist_iter; 
 	    return (zskiplistNode *) (uint64_t) *readAddress;
 }
 #endif
